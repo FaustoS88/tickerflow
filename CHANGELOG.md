@@ -10,6 +10,11 @@ The project was called `ohlcv-hub` from 2026-02-22 (repository and import name),
 
 ## [Unreleased]
 
+### Added
+
+- Date ranges of `1s`, `5s`, `15s` and `30s` bars on Binance read past days from Binance's daily files, checked against their published checksums, instead of 87 requests a day. The current UTC day, days not yet published and stretches shorter than about an hour come from the API.
+- Downloaded daily files stay in `~/.cache/tickerflow`, or in `TICKERFLOW_CACHE_DIR`, so each day is downloaded once. `OHLCV_CACHE_ENABLED=false` turns this off with the in-memory cache.
+
 ### Changed
 
 - The table from `tickerflow fetch` shows when each bar opens as a UTC date and time, under `time (UTC)`, with seconds for `1s` to `30s` bars. `--csv`, `--json`, `Candle.time` and the API keep Unix seconds.
