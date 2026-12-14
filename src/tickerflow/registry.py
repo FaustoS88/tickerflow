@@ -316,7 +316,7 @@ async def stream(
                 async for bar in bars:
                     served = True
                     yield bar
-        except Exception as e:  # noqa: BLE001 — a provider that cannot start hands over to the next
+        except Exception as e:  # a provider that cannot start hands over to the next
             if served:  # never switch exchanges in the middle of a stream
                 raise
             reasons[name] = str(e) or type(e).__name__

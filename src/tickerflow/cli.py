@@ -24,8 +24,8 @@ from dotenv import load_dotenv
 
 from tickerflow.errors import NoDataError, ProviderError
 from tickerflow.models import Candle, Candles
-from tickerflow.registry import fetch as _registry_fetch
 from tickerflow.registry import INTERVALS, pick
+from tickerflow.registry import fetch as _registry_fetch
 from tickerflow.registry import stream as _registry_stream
 
 load_dotenv()  # load .env from cwd or any parent directory
