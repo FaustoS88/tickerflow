@@ -6,7 +6,7 @@ import datetime
 import math
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from itertools import groupby
 
 import aiohttp
@@ -164,3 +164,11 @@ class OHLCVProvider(ABC):
         Providers that serve history override this; the others raise ProviderError.
         """
         raise ProviderError("does not serve date ranges")
+
+    def stream(self, symbol: str, interval: str) -> AsyncIterator[Candle | None]:
+        """Yield None once connected, then each bar of *interval* as the exchange closes it.
+
+        Ends when the connection does. Providers with a websocket override this as an async
+        generator; the others raise ProviderError.
+        """
+        raise ProviderError("does not stream")

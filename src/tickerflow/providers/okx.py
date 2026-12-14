@@ -2,11 +2,14 @@
 
 No API key required.
 Endpoint: GET https://www.okx.com/api/v5/market/history-candles
+Stream:   wss://ws.okx.com/ws/v5/business, candle channels
 """
 
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import AsyncIterator
 
 import aiohttp
 
@@ -18,6 +21,13 @@ from tickerflow.providers.base import HTTP_TIMEOUT, OHLCVProvider, paginate
 _PAGE = 300
 
 _BASE_URL = "https://www.okx.com/api/v5/market/history-candles"
+_STREAM_URL = "wss://ws.okx.com/ws/v5/business"
+
+#: Seconds of silence before the stream pings OKX, which closes a connection after 30 s of it
+_PING = 20
+
+#: Intervals OKX's candle channels lack, built from 1s bars by the registry
+_NOT_STREAMED = ("5s", "15s", "30s")
 
 # From 6h up, the plain OKX bars open on UTC+8 boundaries; the "utc" ones on UTC
 _INTERVAL_MAP: dict[str, str] = {
@@ -60,6 +70,7 @@ class OKXProvider(OHLCVProvider):
     No API key required. Covers pairs quoted in USDT, USDC, BTC or ETH, and every
     interval but 8h. Requests past 300 bars (OKX's cap per call) and date ranges
     are paged back from the newest bar. Daily and longer bars open at midnight UTC.
+    Closed bars stream from OKX's candle channels.
 
     OKX candle row format (index order):
         [ts_ms, open, high, low, close, vol, volCcy, volCcyQuote, confirm]
@@ -88,6 +99,42 @@ class OKXProvider(OHLCVProvider):
     ) -> list[Candle] | None:
         candles = await self._walk(symbol, interval, end=end - 1, start=start)
         return [c for c in candles if c.time >= start] or None
+
+    async def stream(self, symbol: str, interval: str) -> AsyncIterator[Candle | None]:
+        bar = _INTERVAL_MAP.get(interval)
+        if bar is None or interval in _NOT_STREAMED:
+            raise ProviderError(f"no {interval} stream")
+        args = [{"channel": f"candle{bar}", "instId": _normalise(symbol)}]
+        async with (
+            aiohttp.ClientSession(timeout=HTTP_TIMEOUT) as session,
+            session.ws_connect(_STREAM_URL, heartbeat=30) as ws,
+        ):
+            await ws.send_json({"op": "subscribe", "args": args})
+            while True:
+                try:
+                    msg = await ws.receive(timeout=_PING)
+                except TimeoutError:
+                    await ws.send_str("ping")
+                    continue
+                if msg.type is not aiohttp.WSMsgType.TEXT:
+                    return
+                if msg.data == "pong":
+                    continue
+                body = json.loads(msg.data)
+                if body.get("event") == "error":
+                    raise ProviderError(f"API error {body.get('code')}: {body.get('msg', '')}")
+                if body.get("event") == "subscribe":
+                    yield None
+                for row in body.get("data") or []:
+                    if row[8] == "1":  # confirm: the bar is closed
+                        yield Candle(
+                            time=int(row[0]) // 1000,
+                            open=float(row[1]),
+                            high=float(row[2]),
+                            low=float(row[3]),
+                            close=float(row[4]),
+                            volume=float(row[5]),
+                        )
 
     async def _walk(
         self,
