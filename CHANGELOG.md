@@ -12,6 +12,8 @@ The project was called `ohlcv-hub` from 2026-02-22 (repository and import name),
 
 ### Added
 
+- `stream()` yields each crypto bar as soon as the exchange closes it, from Binance's kline websocket or, where Binance cannot be reached, OKX's candle channel. It keeps to one exchange, reconnects after a dropped connection and takes the bars it missed from that exchange's API. `5s`, `15s` and `30s` bars are built from `1s` bars.
+- `tickerflow stream SYMBOL [INTERVAL]` prints each bar as it closes, as a table or, with `--json`, one JSON object per line.
 - Date ranges of `1s`, `5s`, `15s` and `30s` bars on Binance read past days from Binance's daily files, checked against their published checksums, instead of 87 requests a day. The current UTC day, days not yet published and stretches shorter than about an hour come from the API.
 - Downloaded daily files stay in `~/.cache/tickerflow`, or in `TICKERFLOW_CACHE_DIR`, so each day is downloaded once. `OHLCV_CACHE_ENABLED=false` turns this off with the in-memory cache.
 
