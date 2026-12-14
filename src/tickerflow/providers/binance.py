@@ -12,7 +12,6 @@ import os
 import tempfile
 import time
 import zipfile
-from itertools import groupby
 from pathlib import Path
 
 import aiohttp
@@ -20,7 +19,14 @@ import aiohttp
 from tickerflow import cache
 from tickerflow.errors import ProviderError
 from tickerflow.models import Candle
-from tickerflow.providers.base import BAR_SECONDS, CRYPTO_RE, HTTP_TIMEOUT, OHLCVProvider, paginate
+from tickerflow.providers.base import (
+    BAR_SECONDS,
+    CRYPTO_RE,
+    HTTP_TIMEOUT,
+    OHLCVProvider,
+    aggregate,
+    paginate,
+)
 
 _KLINES_URL = "https://api.binance.com/api/v3/klines"
 _DAILY_URL = "https://data.binance.vision/data/spot/daily/klines"
@@ -42,23 +48,6 @@ _DOWNLOADS = 4
 
 #: A download ends on a silent connection, not on a slow one
 _FILE_TIMEOUT = aiohttp.ClientTimeout(sock_connect=10, sock_read=10)
-
-
-def _aggregate(candles: list[Candle], seconds: int) -> list[Candle]:
-    """Merge 1s candles into bars that open on multiples of *seconds*; drop a partial first bar.
-
-    Like Binance's own bars, prices come from the seconds with trades; a second without
-    any repeats the last close.
-    """
-    bars: list[Candle] = []
-    for start, group in groupby(candles, key=lambda c: c.time - c.time % seconds):
-        every = list(group)
-        traded = [c for c in every if c.volume] or every
-        high, low = max(c.high for c in traded), min(c.low for c in traded)
-        volume = sum(c.volume for c in every)
-        bars.append(Candle(start, traded[0].open, high, low, traded[-1].close, volume))
-    # Binance sends a 1s bar for every second: a first bar without its opening second is partial
-    return bars[1:] if candles and candles[0].time % seconds else bars
 
 
 def _day_file(ticker: str, day: int) -> str:
@@ -174,7 +163,7 @@ class BinanceProvider(OHLCVProvider):
     ) -> list[Candle] | None:
         if interval in _FROM_1S:
             n = BAR_SECONDS[interval]
-            candles = _aggregate(await self._walk(symbol, "1s", limit=limit * n), n)
+            candles = aggregate(await self._walk(symbol, "1s", limit=limit * n), n)
         else:
             candles = await self._walk(symbol, interval, limit=limit)
         return candles[-limit:] or None
@@ -191,7 +180,7 @@ class BinanceProvider(OHLCVProvider):
             n = BAR_SECONDS[interval]
             first, stop = -(-start // n) * n, -(-end // n) * n
             seconds = await self._seconds(symbol, first, stop)
-            candles = _aggregate(seconds, n) if n > 1 else seconds
+            candles = aggregate(seconds, n) if n > 1 else seconds
         else:
             candles = await self._walk(symbol, interval, end=end - 1, start=start)
         return [c for c in candles if c.time >= start] or None

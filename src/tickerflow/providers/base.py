@@ -7,6 +7,7 @@ import math
 import re
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
+from itertools import groupby
 
 import aiohttp
 
@@ -65,6 +66,23 @@ def market_window(bar: datetime.timedelta, limit: int) -> datetime.timedelta:
 def utc(ts: int) -> str:
     """Unix seconds as a readable UTC time, for error messages."""
     return datetime.datetime.fromtimestamp(ts, datetime.UTC).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def aggregate(candles: list[Candle], seconds: int) -> list[Candle]:
+    """Merge 1s candles into bars that open on multiples of *seconds*; drop a partial first bar.
+
+    Like Binance's own bars, prices come from the seconds with trades; a second without
+    any repeats the last close.
+    """
+    bars: list[Candle] = []
+    for start, group in groupby(candles, key=lambda c: c.time - c.time % seconds):
+        every = list(group)
+        traded = [c for c in every if c.volume] or every
+        high, low = max(c.high for c in traded), min(c.low for c in traded)
+        volume = sum(c.volume for c in every)
+        bars.append(Candle(start, traded[0].open, high, low, traded[-1].close, volume))
+    # Binance sends a 1s bar for every second: a first bar without its opening second is partial
+    return bars[1:] if candles and candles[0].time % seconds else bars
 
 
 async def paginate(
