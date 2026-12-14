@@ -2,9 +2,9 @@
 
 # tickerflow
 
-### OHLCV bars from one minute to one month for crypto, stocks and forex, behind one async `fetch()`.
+### OHLCV bars for crypto, stocks and forex behind one async `fetch()`, down to one second on crypto.
 
-**`1m` · `5m` · `15m` · `30m` · `1h` · `4h` · `1d` · `1w` · `1M`**<br>
+**`1s` · `5s` · `15s` · `30s` · `1m` · `5m` · `15m` · `30m` · `1h` · `4h` · `1d` · `1w` · `1M`**<br>
 Eight providers, six of them without an API key. When one fails, the next serves the bars;<br>
 when none can, the error tells you why for each.
 
@@ -21,7 +21,7 @@ when none can, the error tells you why for each.
 
 <br>
 
-![tickerflow fetching 4h, 15m and 1m bars, drawing a 15m chart and serving them over HTTP](https://raw.githubusercontent.com/FaustoS88/tickerflow/main/assets/demo.gif)
+![tickerflow streaming 1s bars as they close, fetching 4h, 15m and 1m bars, drawing a 15m chart and serving them over HTTP](https://raw.githubusercontent.com/FaustoS88/tickerflow/main/assets/demo.gif)
 
 </div>
 

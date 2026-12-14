@@ -13,6 +13,20 @@ Set Width 1200
 Set Height 700
 Set Padding 20
 
+# Keeps bash's "You have new mail" notice out of the recording.
+Hide
+Type "unset MAILCHECK && clear"
+Enter
+Show
+
+Type "tickerflow stream BTCUSDT 1s"
+Enter
+Sleep 12s
+Ctrl+C
+Wait@10s
+Sleep 1s
+
+Ctrl+L
 Type "tickerflow fetch BTCUSDT 4h 5"
 Enter
 Wait@30s
