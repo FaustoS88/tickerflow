@@ -30,6 +30,7 @@ def upstream(_server: Upstream, monkeypatch: pytest.MonkeyPatch) -> Upstream:
     """The local server with no replies set, and the exchange URLs pointed at it."""
     _server.reset()
     monkeypatch.setattr(binance, "_KLINES_URL", f"{_server.url}/binance/klines")
+    monkeypatch.setattr(binance, "_DAILY_URL", f"{_server.url}/binance-files")
     monkeypatch.setattr(kraken, "_BASE_URL", f"{_server.url}/kraken/OHLC")
     monkeypatch.setattr(kucoin, "_BASE_URL", f"{_server.url}/kucoin/candles")
     monkeypatch.setattr(okx, "_BASE_URL", f"{_server.url}/okx/history-candles")

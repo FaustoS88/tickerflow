@@ -14,7 +14,7 @@ from aiohttp import web
 class _Reply:
     payload: object = None
     status: int = 200
-    text: str | None = None
+    text: str | bytes | None = None
     delay: float = 0.0
     drop: bool = False
 
@@ -34,11 +34,11 @@ class Upstream:
         payload: object = None,
         *,
         status: int = 200,
-        text: str | None = None,
+        text: str | bytes | None = None,
         delay: float = 0.0,
         drop: bool = False,
     ) -> None:
-        """Answer requests under *prefix* with JSON *payload* (or raw *text*), after *delay*;
+        """Answer requests under *prefix* with JSON *payload* (or raw *text*, str or bytes), after *delay*;
         *drop* closes the connection instead, so the client raises. A callable *payload*
         gets the query string as a dict and returns the JSON."""
         self._replies[prefix] = _Reply(payload, status, text, delay, drop)
@@ -60,6 +60,8 @@ class Upstream:
             assert request.transport is not None
             request.transport.close()
             return web.Response()
+        if isinstance(r.text, bytes):
+            return web.Response(body=r.text, status=r.status)
         if r.text is not None:
             return web.Response(text=r.text, status=r.status)
         payload = r.payload(dict(request.query)) if callable(r.payload) else r.payload
