@@ -8,6 +8,8 @@
 Eight providers, six of them without an API key. When one fails, the next serves the bars;<br>
 when none can, the error tells you why for each.
 
+**New:** [`stream()`](#live-bars) yields each crypto bar the moment Binance or OKX closes it.
+
 [![CI](https://github.com/FaustoS88/tickerflow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/FaustoS88/tickerflow/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/tickerflow?logo=pypi&logoColor=white&style=flat-square)](https://pypi.org/project/tickerflow/)
 [![Python](https://img.shields.io/pypi/pyversions/tickerflow?logo=python&logoColor=white&style=flat-square)](https://pypi.org/project/tickerflow/)
@@ -15,7 +17,7 @@ when none can, the error tells you why for each.
 [![Listed in awesome-systematic-trading](https://img.shields.io/badge/listed_in-awesome--systematic--trading-fc60a8?logo=awesomelists&logoColor=white&style=flat-square)](https://github.com/wangzhe3224/awesome-systematic-trading)
 [![GitHub Stars](https://img.shields.io/github/stars/FaustoS88/tickerflow?style=social)](https://github.com/FaustoS88/tickerflow)
 
-**[Quick Start](#quick-start)** · **[What You Get](#what-you-get)** · **[CLI](#cli)** · **[Self-Hosted API](#self-hosted-api)** · **[Providers](#providers)** · **[Intervals](#intervals)** · **[Data Terms](#data-terms)** · **[Examples](#examples)**
+**[Quick Start](#quick-start)** · **[Live Bars](#live-bars)** · **[What You Get](#what-you-get)** · **[CLI](#cli)** · **[Self-Hosted API](#self-hosted-api)** · **[Providers](#providers)** · **[Intervals](#intervals)** · **[Data Terms](#data-terms)** · **[Examples](#examples)**
 
 <br>
 
@@ -38,11 +40,12 @@ asyncio.run(main())
 
 ## What You Get
 
+- **Bars as they close.** `stream()` reads Binance's and OKX's websockets and yields each bar with its final values as soon as the exchange closes it. After a dropped connection it fills the bars it missed from the same exchange's API.
 - **Intraday and daily bars in one call.** `1m`, `5m`, `15m`, `30m`, `1h`, `4h`, `1d`, `1w` and `1M` on all three asset classes, and more on Binance and OKX, down to `1s` bars on crypto. The [interval table](#intervals) shows which.
 - **No key to start.** Binance, OKX, KuCoin, Kraken, CoinGecko and Yahoo Finance (through yfinance) work out of the box; Tiingo (free key) and Finnhub (paid plan) add a fallback once you install their extra and set their key.
 - **Fallback that explains itself.** The symbol picks the chain: Binance first for crypto, yfinance for stocks and forex. `NoDataError` lists each provider's reason, and every result names the provider that served it.
 - **Date ranges.** `start` and `end` return every bar in between, paged on Binance, OKX, KuCoin and Tiingo.
-- **A CLI, a terminal chart and a local API.** `tickerflow fetch` prints a table, CSV or JSON, `tickerflow chart` draws candles in the terminal, and `tickerflow serve` puts it all behind a FastAPI server on your machine.
+- **A CLI, a terminal chart and a local API.** `tickerflow fetch` prints a table, CSV or JSON, `tickerflow stream` prints each bar as it closes, `tickerflow chart` draws candles in the terminal, and `tickerflow serve` puts it all behind a FastAPI server on your machine.
 - **Typed, async and cached.** Frozen `Candle` dataclasses or a pandas DataFrame, an in-memory cache with a TTL per interval, and a [Pydantic AI](#pydantic-ai-integration) agent example.
 
 ## Who It Is For
@@ -95,6 +98,37 @@ asyncio.run(main())
 
 The result is a list of candles, oldest first, and `candles.provider` names the provider that served it. Without `limit` or `start`, `fetch` returns the last 100 bars. Each candle's `time` is the moment its bar opens, in Unix seconds. All times tickerflow returns or prints are in UTC.
 
+## Live Bars
+
+```python
+import asyncio
+import time
+from tickerflow import stream
+
+async def main():
+    async for bar in stream("BTCUSDT", "1s"):
+        print(bar.time, bar.close, f"{time.time() - bar.time - 1:.2f} s after the close")
+
+asyncio.run(main())
+```
+
+`stream()` yields each bar the moment the exchange closes it, with its final values, for as long as you iterate. It reads Binance's kline websocket, or OKX's candle channel where Binance cannot be reached, and stays with that exchange. After a dropped connection it reconnects and takes the bars it missed from the same exchange's API, so every bar comes once and in order; a gap the API cannot fill is logged as a warning. From a server in Germany, Binance's bars arrive about 0.16 s after they close and OKX's about 0.9 s; the script above prints the delay on your connection.
+
+The first bar is the first one that closes after the stream connects. It streams every crypto interval `fetch` serves, from `1s` to `1M` (OKX has all but `8h`), and builds `5s`, `15s` and `30s` bars from `1s` bars. When neither exchange can start the stream, it raises `NoDataError` with each one's reason.
+
+The same from the terminal, until Ctrl+C. Real output, run on 2026-12-14; `--json` prints one object per bar instead:
+
+```console
+$ tickerflow stream BTCUSDT 5s
+
+time (UTC)                 open        high         low       close          volume
+2026-12-14 17:49:55  46758.1500  46758.1500  46737.8100  46745.9100            0.82
+2026-12-14 17:50:00  46745.9100  46745.9100  46723.8500  46726.8600            0.57
+2026-12-14 17:50:05  46726.8500  46726.8600  46714.8400  46714.8400            0.30
+2026-12-14 17:50:10  46714.5800  46714.5900  46711.0800  46711.0900            2.69
+2026-12-14 17:50:15  46711.0800  46713.0200  46703.8700  46713.0200            2.07
+```
+
 ## Date Ranges
 
 ```python
@@ -141,6 +175,7 @@ An unknown interval or provider, a `limit` below 1 or an empty range raise `Valu
 tickerflow fetch BTCUSDT 15m 20                    # symbol, interval, number of bars
 tickerflow fetch EURUSD 1h 24 --provider yfinance  # force a provider
 tickerflow fetch AAPL 1d 10 --csv                  # or --json
+tickerflow stream BTCUSDT 1s                       # each bar as it closes, until Ctrl+C
 tickerflow chart BTCUSDT 4h 30                     # terminal candlestick chart
 tickerflow serve --port 8000                       # self-hosted market data API
 ```
@@ -352,9 +387,12 @@ Runnable scripts in [examples/](https://github.com/FaustoS88/tickerflow/tree/mai
 **Shipped in v0.5**
 - `1s`, `5s`, `15s` and `30s` bars for crypto from Binance and OKX
 
+**Shipped in v0.6**
+- `stream()` and `tickerflow stream`: crypto bars as they close, from Binance's and OKX's websockets
+- Date ranges of second bars from Binance's daily files, kept in a cache folder
+
 **Planned**
 - A Bybit provider
-- WebSocket streaming
 - Batch fetching of many symbols within each provider's rate limits
 
 ## Contributing
