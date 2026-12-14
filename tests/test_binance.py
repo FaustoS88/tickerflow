@@ -2,12 +2,25 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
+import os
+import time
+import zipfile
+from pathlib import Path
+
 import pytest
 
 from tests.upstream import Upstream
 from tickerflow.errors import ProviderError
 from tickerflow.models import Candle
-from tickerflow.providers.binance import _KLINES_URL, BinanceProvider, _aggregate
+from tickerflow.providers.binance import (
+    _DAILY_URL,
+    _KLINES_URL,
+    BinanceProvider,
+    _aggregate,
+    _day_file,
+)
 
 # One kline row in Binance format: [open_time_ms, O, H, L, C, V, close_time_ms, ...]
 _KLINE_ROW = [
@@ -30,6 +43,7 @@ def provider() -> BinanceProvider:
 
 def test_calls_the_real_endpoint_outside_tests() -> None:
     assert _KLINES_URL == "https://api.binance.com/api/v3/klines"
+    assert _DAILY_URL == "https://data.binance.vision/data/spot/daily/klines"
 
 
 # ---------------------------------------------------------------------------
@@ -191,3 +205,181 @@ def test_prices_come_from_the_seconds_with_trades() -> None:
         Candle(t, 10.0, 12.0, 8.0, 8.5, 3.0),
         Candle(t + 5, 8.5, 8.5, 8.5, 8.5, 0.0),
     ]
+
+
+# ---------------------------------------------------------------------------
+# Date ranges of second bars over past days, from Binance's daily files
+# ---------------------------------------------------------------------------
+
+_DAY = 86_400
+_DEC31 = 20_088  # 2024-12-31, whose file gives open times in milliseconds
+_JAN1 = 20_089  # 2025-01-01, from when they are microseconds
+
+
+def _day_zip(day: int, unit: int) -> bytes:
+    """A daily 1s kline file like Binance's: no header, open times in *unit* per second."""
+    rows = "".join(
+        f"{(day * _DAY + s) * unit},{s},{s + 0.5},{s - 0.5},{s + 0.25},2,{(day * _DAY + s + 1) * unit - 1},0,1,0,0,0\n"
+        for s in range(_DAY)
+    )
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("day.csv", rows)
+    return out.getvalue()
+
+
+def _serve_day(upstream: Upstream, day: int, unit: int = 1_000_000, *, checksum: str | None = None) -> None:
+    name = _day_file("BTCUSDT", day)
+    body = _day_zip(day, unit)
+    upstream.reply(f"/binance-files/BTCUSDT/1s/{name}", text=body)
+    digest = checksum or hashlib.sha256(body).hexdigest()
+    upstream.reply(f"/binance-files/BTCUSDT/1s/{name}.CHECKSUM", text=f"{digest}  {name}\n")
+
+
+def _any_seconds(query: dict[str, str]) -> list[list[object]]:
+    """Like Binance: the newest `limit` 1s klines up to `endTime`, with volume 1 where the files have 2."""
+    last = int(query["endTime"]) // 1000
+    return [[t * 1000, t, t + 1, t - 1, t, 1, t * 1000 + 999] for t in range(last - int(query["limit"]) + 1, last + 1)]
+
+
+def _kept() -> list[str]:
+    folder = Path(os.environ["TICKERFLOW_CACHE_DIR"]) / "binance"
+    return sorted(p.name for p in folder.iterdir()) if folder.exists() else []
+
+
+def _paths(upstream: Upstream) -> list[str]:
+    return [path for path, _ in upstream.requests]
+
+
+async def test_a_range_over_past_days_reads_their_daily_files(
+    provider: BinanceProvider, upstream: Upstream
+) -> None:
+    _serve_day(upstream, _DEC31, 1000)
+    _serve_day(upstream, _JAN1)
+    candles = await provider.fetch_range("BTCUSDT", "1s", _DEC31 * _DAY, (_JAN1 + 1) * _DAY)
+
+    assert candles is not None
+    assert [c.time for c in candles] == list(range(_DEC31 * _DAY, (_JAN1 + 1) * _DAY))
+    assert candles[0] == Candle(_DEC31 * _DAY, 0.0, 0.5, -0.5, 0.25, 2.0)
+    assert candles[_DAY] == Candle(_JAN1 * _DAY, 0.0, 0.5, -0.5, 0.25, 2.0)
+    assert not [p for p in _paths(upstream) if p.startswith("/binance/")]
+    assert _kept() == ["BTCUSDT-1s-2024-12-31.zip", "BTCUSDT-1s-2025-01-01.zip"]
+
+
+async def test_a_kept_day_is_read_from_the_cache_folder(
+    provider: BinanceProvider, upstream: Upstream
+) -> None:
+    _serve_day(upstream, _JAN1)
+    await provider.fetch_range("BTCUSDT", "1s", _JAN1 * _DAY, (_JAN1 + 1) * _DAY)
+    upstream.reset()
+
+    # A minute of the day, short enough for the API if the file were not kept
+    candles = await provider.fetch_range("BTCUSDT", "1s", _JAN1 * _DAY + 600, _JAN1 * _DAY + 660)
+
+    assert candles is not None and len(candles) == 60
+    assert candles[0].volume == 2.0
+    assert upstream.requests == []
+
+
+async def test_15s_bars_over_a_past_day_are_built_from_its_file(
+    provider: BinanceProvider, upstream: Upstream
+) -> None:
+    _serve_day(upstream, _JAN1)
+    candles = await provider.fetch_range("BTCUSDT", "15s", _JAN1 * _DAY, _JAN1 * _DAY + 6_000)
+
+    assert candles is not None and len(candles) == 400
+    assert candles[1] == Candle(_JAN1 * _DAY + 15, 15.0, 29.5, 14.5, 29.25, 30.0)
+
+
+async def test_a_day_without_its_file_comes_from_the_klines_api(
+    provider: BinanceProvider, upstream: Upstream
+) -> None:
+    upstream.reply("/binance", _any_seconds)
+    candles = await provider.fetch_range("BTCUSDT", "1s", _JAN1 * _DAY, _JAN1 * _DAY + 5_000)
+
+    assert candles is not None
+    assert [c.time for c in candles] == list(range(_JAN1 * _DAY, _JAN1 * _DAY + 5_000))
+    assert {c.volume for c in candles} == {1.0}
+    assert f"/binance-files/BTCUSDT/1s/{_day_file('BTCUSDT', _JAN1)}" in _paths(upstream)
+    assert _kept() == []
+
+
+async def test_a_short_stretch_of_a_past_day_comes_from_the_klines_api(
+    provider: BinanceProvider, upstream: Upstream
+) -> None:
+    _serve_day(upstream, _JAN1)
+    upstream.reply("/binance", _any_seconds)
+    candles = await provider.fetch_range("BTCUSDT", "1s", _JAN1 * _DAY, _JAN1 * _DAY + 600)
+
+    assert candles is not None and len(candles) == 600
+    assert {c.volume for c in candles} == {1.0}
+    assert not [p for p in _paths(upstream) if p.startswith("/binance-files/")]
+
+
+async def test_a_file_that_fails_its_checksum_is_not_kept(
+    provider: BinanceProvider, upstream: Upstream
+) -> None:
+    _serve_day(upstream, _JAN1, checksum="0" * 64)
+    upstream.reply("/binance", _any_seconds)
+    candles = await provider.fetch_range("BTCUSDT", "1s", _JAN1 * _DAY, _JAN1 * _DAY + 5_000)
+
+    assert candles is not None and len(candles) == 5_000
+    assert {c.volume for c in candles} == {1.0}
+    assert f"/binance-files/BTCUSDT/1s/{_day_file('BTCUSDT', _JAN1)}.CHECKSUM" in _paths(upstream)
+    assert _kept() == []
+
+
+async def test_a_damaged_kept_file_is_downloaded_again(
+    provider: BinanceProvider, upstream: Upstream
+) -> None:
+    damaged = Path(os.environ["TICKERFLOW_CACHE_DIR"]) / "binance" / _day_file("BTCUSDT", _JAN1)
+    damaged.parent.mkdir(parents=True)
+    damaged.write_bytes(b"not a zip")
+    _serve_day(upstream, _JAN1)
+    candles = await provider.fetch_range("BTCUSDT", "1s", _JAN1 * _DAY, _JAN1 * _DAY + 600)
+
+    assert candles is not None and len(candles) == 600
+    assert {c.volume for c in candles} == {2.0}
+    assert zipfile.is_zipfile(damaged)
+    assert _kept() == [damaged.name]
+
+
+async def test_with_the_cache_off_a_downloaded_day_is_not_kept(
+    provider: BinanceProvider, upstream: Upstream, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OHLCV_CACHE_ENABLED", "false")
+    _serve_day(upstream, _JAN1)
+    candles = await provider.fetch_range("BTCUSDT", "1s", _JAN1 * _DAY, _JAN1 * _DAY + 5_000)
+
+    assert candles is not None and {c.volume for c in candles} == {2.0}
+    assert _kept() == []
+
+
+async def test_a_cache_folder_that_cannot_be_written_still_gives_the_bars(
+    provider: BinanceProvider, upstream: Upstream, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    blocker = tmp_path / "not-a-folder"
+    blocker.write_text("")
+    monkeypatch.setenv("TICKERFLOW_CACHE_DIR", str(blocker))
+    _serve_day(upstream, _JAN1)
+    candles = await provider.fetch_range("BTCUSDT", "1s", _JAN1 * _DAY, _JAN1 * _DAY + 5_000)
+
+    assert candles is not None and len(candles) == 5_000
+    assert {c.volume for c in candles} == {2.0}
+
+
+async def test_a_range_that_reaches_today_takes_today_from_the_klines_api(
+    provider: BinanceProvider, upstream: Upstream
+) -> None:
+    today = int(time.time()) // _DAY
+    _serve_day(upstream, today - 1)
+    upstream.reply("/binance", _any_seconds)
+    start, end = today * _DAY - 5_000, today * _DAY + 5_000
+    candles = await provider.fetch_range("BTCUSDT", "1s", start, end)
+
+    assert candles is not None
+    assert [c.time for c in candles] == list(range(start, end))
+    assert {c.volume for c in candles[:5_000]} == {2.0}
+    assert {c.volume for c in candles[5_000:]} == {1.0}
+    # Today's file does not exist yet, so it is not asked for
+    assert not [p for p in _paths(upstream) if p.endswith(_day_file("BTCUSDT", today))]

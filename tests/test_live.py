@@ -109,6 +109,31 @@ async def test_binance_builds_30s_bars_that_match_its_1m_bars() -> None:
         assert a.volume + b.volume == pytest.approx(m.volume)
 
 
+async def test_binance_reads_a_past_day_of_1s_bars_from_its_daily_file() -> None:
+    provider = BinanceProvider()
+    day = int(time.time()) // _DAY - 10  # Binance publishes a day's file hours to days later
+    candles = await _or_skip_if_blocked(provider, provider.fetch_range("BTCUSDT", "1s", day * _DAY, (day + 1) * _DAY))
+    assert candles is not None
+    times = [c.time for c in candles]
+    assert times == sorted(set(times)) and day * _DAY <= times[0] and times[-1] < (day + 1) * _DAY
+    assert len(times) > 80_000, f"{len(times)} bars for a day"
+    kept = os.listdir(os.path.join(os.environ["TICKERFLOW_CACHE_DIR"], "binance"))
+    assert kept == [f"BTCUSDT-1s-{datetime.fromtimestamp(day * _DAY, UTC).date()}.zip"]
+
+
+async def test_binance_daily_file_matches_its_klines_api(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = BinanceProvider()
+    day = int(time.time()) // _DAY - 10
+    from_file = await _or_skip_if_blocked(provider, provider.fetch_range("BTCUSDT", "1s", day * _DAY, (day + 1) * _DAY))
+    assert os.listdir(os.path.join(os.environ["TICKERFLOW_CACHE_DIR"], "binance")), "the day did not come from its file"
+    # With the cache off nothing is kept, so a stretch shorter than four API pages comes from the API
+    monkeypatch.setenv("OHLCV_CACHE_ENABLED", "false")
+    start = day * _DAY + 43_200
+    from_api = await _or_skip_if_blocked(provider, provider.fetch_range("BTCUSDT", "1s", start, start + 1_000))
+    assert from_file and from_api and len(from_api) == 1_000
+    assert from_api == [c for c in from_file if start <= c.time < start + 1_000]
+
+
 async def test_okx_serves_5s_bars() -> None:
     provider = OKXProvider()
     candles = await _or_skip_if_blocked(provider, provider.fetch("BTCUSDT", "5s", 5))

@@ -113,6 +113,8 @@ asyncio.run(main())
 
 With `start`, `fetch` returns every bar that opens from `start` up to `end` (default: now), so leave `limit` out. Binance, OKX and KuCoin page back from the newest bar, also when `limit` asks for more bars than one request holds. `start` and `end` are timezone-aware datetimes or Unix seconds. How far back each provider reaches is in the [provider table](#providers).
 
+Ranges of `1s`, `5s`, `15s` and `30s` bars on Binance read past days from Binance's [daily files](https://data.binance.vision/?prefix=data/spot/daily/klines/), one download per UTC day instead of 87 requests, checked against the checksum Binance publishes with each file. A file appears a few hours after its day ends, sometimes days later; until then, and for the current UTC day, the bars come from the API. The [cache folder](#caching) keeps the downloaded files.
+
 ## Errors
 
 `fetch` returns bars or raises. When no provider serves them, `NoDataError` says why for each one, in its message and in `.reasons`:
@@ -265,7 +267,7 @@ Rules worth knowing:
 | Stocks      |                       | ✓    | ✓    | ✓     | ✓     | ✓    | ✓    | ✓    | ✓    | ✓    |
 | Forex       |                       | ✓    | ✓    | ✓     | ✓     | ✓    | ✓    | ✓    | ✓    | ✓    |
 
-Bars under a minute come from Binance and OKX. OKX serves all four; Binance serves `1s`, and tickerflow builds the `5s`, `15s` and `30s` bars from them. Binance sends 1,000 `1s` bars per request, so 100 `30s` bars take three requests. OKX keeps months of sub-minute bars, Binance years.
+Bars under a minute come from Binance and OKX. OKX serves all four; Binance serves `1s`, and tickerflow builds the `5s`, `15s` and `30s` bars from them. Binance sends 1,000 `1s` bars per request, so 100 `30s` bars take three requests, while [date ranges](#date-ranges) over past days read Binance's daily files. OKX keeps months of sub-minute bars, Binance years.
 
 Binance also serves `3m`, `2h`, `6h`, `8h`, `12h` and `3d`, and OKX all of them but `8h`, with `3d` bars that open on other days than Binance's; `tickerflow.INTERVALS` lists every interval `fetch` accepts. On stocks, yfinance opens `4h` bars at the session open and four hours later, so a US session ends with a shorter bar; on forex, it opens them every four hours from midnight London time. Tiingo's `1h` and `4h` bars also start at the session open. yfinance builds `30m` bars from Yahoo's `15m` bars, and opens monthly bars at midnight on the first of the month, exchange time, which for forex is London time.
 
@@ -312,7 +314,11 @@ Responses are cached in memory with a TTL per interval:
 | `1w`     | 24h    |
 | `1M`     | 24h    |
 
-On exchanges the last bar is the current, unfinished one, and a cached result is reused for its interval's TTL (4 hours for `1d`). Disable the cache with `OHLCV_CACHE_ENABLED=false`.
+On exchanges the last bar is the current, unfinished one, and a cached result is reused for its interval's TTL (4 hours for `1d`).
+
+The daily files of [date ranges](#date-ranges) of second bars stay on disk in `~/.cache/tickerflow`, as Binance publishes them, so a day is downloaded once. A day of `BTCUSDT` takes a few megabytes. `TICKERFLOW_CACHE_DIR` moves the folder, and when `XDG_CACHE_HOME` is set the folder is `$XDG_CACHE_HOME/tickerflow`. Deleting it is safe: tickerflow downloads the days again when a range needs them.
+
+Disable both caches with `OHLCV_CACHE_ENABLED=false`. Daily files are then downloaded for each range and not kept.
 
 Bars from Tiingo are not cached, so each call that reaches Tiingo sends it a new request. Tiingo's [Terms of Use](https://www.tiingo.com/tos), §1.6, let free-plan data be held in memory only for the operation it was fetched for. tickerflow does not know which plan a key is on, so this holds for every key.
 
