@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import os
 import re
@@ -12,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from tickerflow import ProviderError, fetch
+from tickerflow import NoDataError, ProviderError, fetch, stream
 from tickerflow.models import Candle
 from tickerflow.providers.base import OHLCVProvider
 from tickerflow.providers.binance import BinanceProvider
@@ -140,6 +142,38 @@ async def test_okx_serves_5s_bars() -> None:
     _last_close(candles, 60)
     assert candles[0].time % 5 == 0
     assert all(b.time - a.time == 5 for a, b in pairwise(candles))
+
+
+async def _stream_or_skip(n: int, interval: str, providers: list[str] | None) -> list[Candle]:
+    """The first *n* BTCUSDT bars from stream(), skipping if every exchange blocks this runner."""
+    bars: list[Candle] = []
+    try:
+        async with (
+            asyncio.timeout(90),
+            contextlib.aclosing(stream("BTCUSDT", interval, providers=providers)) as feed,
+        ):
+            async for c in feed:
+                bars.append(c)
+                if len(bars) == n:
+                    return bars
+    except NoDataError as e:
+        if all(re.search(r"\b(429|451)\b", why) for why in e.reasons.values()):
+            pytest.skip(f"blocked on this runner: {e.reasons}")
+        raise
+    return bars
+
+
+@pytest.mark.parametrize("provider", ["binance", "okx"])
+async def test_streams_1s_bars_as_they_close(provider: str) -> None:
+    bars = await _stream_or_skip(3, "1s", [provider])
+    assert [c.time - bars[0].time for c in bars] == [0, 1, 2]
+    assert time.time() - (bars[-1].time + 1) < 5, "the last bar came late"
+
+
+async def test_streams_5s_bars_built_from_1s_bars() -> None:
+    bars = await _stream_or_skip(2, "5s", None)
+    assert bars[0].time % 5 == 0
+    assert bars[1].time - bars[0].time == 5
 
 
 async def test_yfinance_serves_aapl() -> None:
