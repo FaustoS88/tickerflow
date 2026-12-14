@@ -72,6 +72,7 @@ class YourProvider(OHLCVProvider):
 In `src/tickerflow/registry.py`:
 - Add the provider to `_FACTORIES`: `"your_provider": _lazy("tickerflow.providers.your_provider.YourProvider")`
 - Add the provider to the appropriate chain(s) in `pick()`
+- If it has a websocket, override `stream()` as `BinanceProvider` does and add its name to `_STREAMS`
 
 In `src/tickerflow/cli.py`, add its name to the help of `--provider`.
 

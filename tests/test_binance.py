@@ -14,11 +14,11 @@ import pytest
 from tests.upstream import Upstream
 from tickerflow.errors import ProviderError
 from tickerflow.models import Candle
+from tickerflow.providers.base import aggregate
 from tickerflow.providers.binance import (
     _DAILY_URL,
     _KLINES_URL,
     BinanceProvider,
-    _aggregate,
     _day_file,
 )
 
@@ -187,7 +187,7 @@ async def test_fetch_range_returns_the_whole_15s_bars_that_open_inside_it(
 def test_a_bar_that_misses_its_first_seconds_is_left_out() -> None:
     t = _NOW - 2  # opens a 5s bar
     seconds = [Candle(s, 1.0, 1.0, 1.0, 1.0, 1.0) for s in range(t - 3, _NOW + 1)]
-    assert _aggregate(seconds, 5) == [Candle(t, 1.0, 1.0, 1.0, 1.0, 3.0)]
+    assert aggregate(seconds, 5) == [Candle(t, 1.0, 1.0, 1.0, 1.0, 3.0)]
 
 
 def test_prices_come_from_the_seconds_with_trades() -> None:
@@ -201,7 +201,7 @@ def test_prices_come_from_the_seconds_with_trades() -> None:
         Candle(t + 4, 8.5, 8.5, 8.5, 8.5, 0.0),
         Candle(t + 5, 8.5, 8.5, 8.5, 8.5, 0.0),
     ]
-    assert _aggregate(seconds, 5) == [
+    assert aggregate(seconds, 5) == [
         Candle(t, 10.0, 12.0, 8.0, 8.5, 3.0),
         Candle(t + 5, 8.5, 8.5, 8.5, 8.5, 0.0),
     ]

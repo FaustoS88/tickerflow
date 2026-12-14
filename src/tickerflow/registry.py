@@ -10,17 +10,20 @@ Asset class detection (rough rules, refined per provider):
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime
 import functools
 import importlib
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import asdict
 from typing import TYPE_CHECKING
 
+import aiohttp
+
 from tickerflow import cache
-from tickerflow.errors import NoDataError
+from tickerflow.errors import NoDataError, ProviderError
 from tickerflow.models import Candle, Candles
 from tickerflow.providers.base import (
     BAR_SECONDS,
@@ -29,6 +32,7 @@ from tickerflow.providers.base import (
     INTL_STOCK_RE,
     STOCK_RE,
     OHLCVProvider,
+    aggregate,
 )
 
 if TYPE_CHECKING:
@@ -39,6 +43,18 @@ logger = logging.getLogger(__name__)
 #: Every interval at least one provider serves; each provider says which of them it has
 INTERVALS = tuple(BAR_SECONDS)
 _DEFAULT_LIMIT = 100
+
+#: Providers with a websocket, in the order a symbol's chain lists them
+_STREAMS = ("binance", "okx")
+
+#: Intervals no websocket sends, built from 1s bars
+_BUILT = ("5s", "15s", "30s")
+
+#: Seconds before the stream reconnects, doubled after each failed try up to the second value
+_RETRY = (1.0, 30.0)
+
+#: Seconds for each API request the stream makes
+_STREAM_TIMEOUT = 30.0
 
 
 def _lazy(path: str) -> Callable[[], OHLCVProvider]:
@@ -118,6 +134,17 @@ def _seconds(value: datetime.datetime | int, name: str) -> int:
     return int(value)
 
 
+def _chain(symbol: str, providers: Sequence[str] | None) -> list[str]:
+    """The provider names to try for *symbol*: *providers* if given, checked, else its chain."""
+    if providers is not None and (isinstance(providers, str) or not providers):
+        raise ValueError("providers takes a non-empty list of provider names")
+    chain = pick(symbol) if providers is None else list(providers)
+    for name in chain:
+        if name not in _FACTORIES:
+            raise ValueError(f"unknown provider {name!r}, choose from {', '.join(_FACTORIES)}")
+    return chain
+
+
 async def fetch(
     symbol: str,
     interval: str = "1d",
@@ -166,12 +193,7 @@ async def fetch(
         span = (_seconds(start, "start"), int(time.time()) if end is None else _seconds(end, "end"))
         if span[0] >= span[1]:
             raise ValueError("start must be before end")
-    if providers is not None and (isinstance(providers, str) or not providers):
-        raise ValueError("providers takes a non-empty list of provider names")
-    chain = pick(symbol) if providers is None else list(providers)
-    for name in chain:
-        if name not in _FACTORIES:
-            raise ValueError(f"unknown provider {name!r}, choose from {', '.join(_FACTORIES)}")
+    chain = _chain(symbol, providers)
 
     use_cache = span is None and providers is None and cache.is_enabled()
     if use_cache and (hit := cache.get(symbol, interval, limit)) is not None:
@@ -245,6 +267,146 @@ async def fetch_df(
     df = _candles_to_dataframe(candles)
     df.attrs["provider"] = candles.provider
     return df
+
+
+async def stream(
+    symbol: str,
+    interval: str = "1m",
+    *,
+    providers: Sequence[str] | None = None,
+) -> AsyncIterator[Candle]:
+    """Yield each bar of *symbol* as soon as it closes, oldest first, for as long as you iterate.
+
+    The bars come from the first provider in the chain whose websocket connects (Binance, then
+    OKX) and stay with it. After a dropped connection the stream reconnects and takes the bars it
+    missed from that provider's API, so each bar comes once and in order; bars the API does not
+    have are logged and skipped. ``5s``, ``15s`` and ``30s`` bars are built from ``1s`` bars.
+
+    Args:
+        symbol:    Crypto pair (e.g. ``BTCUSDT``, ``ETHUSDC``).
+        interval:  Bar interval, one of :data:`INTERVALS` (``1s`` … ``1M``).
+        providers: Provider names to try in this order, instead of the chain for the symbol.
+
+    Yields:
+        :class:`~tickerflow.models.Candle`, starting with the first bar that closes after the
+        stream connects.
+
+    Raises:
+        NoDataError: no provider started the stream; ``.reasons`` says why, provider by provider.
+        ValueError:  an argument is invalid (unknown interval or provider).
+    """
+    if interval not in INTERVALS:
+        raise ValueError(f"interval {interval!r} is not one of {', '.join(INTERVALS)}")
+    chain = _chain(symbol, providers)
+    if providers is None:
+        chain = [name for name in chain if name in _STREAMS]
+    reasons: dict[str, str] = {}
+    for name in chain:
+        try:
+            provider = _FACTORIES[name]()
+        except Exception as e:  # noqa: BLE001 — any import/init failure must fall back, not crash
+            reasons[name] = f"unavailable: {e}"
+            continue
+        if not provider.supports(symbol):
+            continue
+        served = False
+        try:
+            # Closing the stream closes the websocket at once, not when the generator is collected
+            async with contextlib.aclosing(_follow(provider, symbol, interval)) as bars:
+                async for bar in bars:
+                    served = True
+                    yield bar
+        except Exception as e:  # a provider that cannot start hands over to the next
+            if served:  # never switch exchanges in the middle of a stream
+                raise
+            reasons[name] = str(e) or type(e).__name__
+            logger.warning(
+                "provider %s cannot stream %s %s: %s", name, symbol, interval, reasons[name]
+            )
+    raise NoDataError(symbol, interval, reasons)
+
+
+async def _follow(provider: OHLCVProvider, symbol: str, interval: str) -> AsyncIterator[Candle]:
+    """*provider*'s closed bars; reconnects after a drop and raises if it cannot start."""
+    n = BAR_SECONDS[interval]
+    feed_interval = "1s" if interval in _BUILT else interval
+    last: int | None = None  # the newest bar served, once the stream has started
+    wait = _RETRY[0]
+    while True:
+        seconds: list[Candle] = []
+        try:
+            async with contextlib.aclosing(provider.stream(symbol, feed_interval)) as feed:
+                async for bar in feed:
+                    if bar is None:  # connected
+                        if last is None:
+                            async with asyncio.timeout(_STREAM_TIMEOUT):
+                                recent = await provider.fetch(symbol, interval, 2)
+                            if not recent or len(recent) < 2:
+                                raise ProviderError("no data")
+                            # The API's newest bar is still open; the one before it has closed
+                            last = recent[-2].time
+                        continue
+                    wait = _RETRY[0]  # bars flow again: the next drop waits the least
+                    if feed_interval != interval:
+                        # A built bar needs all its seconds; one that misses some comes from the API
+                        if seconds and bar.time != seconds[-1].time + 1:
+                            seconds = []
+                        if not seconds and bar.time % n:
+                            continue
+                        seconds.append(bar)
+                        if len(seconds) < n:
+                            continue
+                        bar, seconds = aggregate(seconds, n)[0], []
+                    if last is None or bar.time <= last:
+                        continue
+                    if bar.time - last > n:
+                        for missed in await _missed(provider, symbol, interval, last, bar.time):
+                            yield missed
+                    yield bar
+                    last = bar.time
+            why = "connection closed"
+        except (aiohttp.ClientError, OSError) as e:  # the network, timeouts included
+            if last is None:
+                raise
+            why = str(e) or type(e).__name__
+        if last is None:
+            raise ProviderError("websocket closed before the stream started")
+        logger.warning(
+            "%s stream of %s %s lost (%s), reconnecting in %g s",
+            provider.name,
+            symbol,
+            interval,
+            why,
+            wait,
+        )
+        await asyncio.sleep(wait)
+        wait = min(wait * 2, _RETRY[1])
+
+
+async def _missed(
+    provider: OHLCVProvider, symbol: str, interval: str, last: int, upto: int
+) -> list[Candle]:
+    """The bars after *last* and before *upto* from *provider*'s API, logging any shortfall."""
+    try:
+        async with asyncio.timeout(_STREAM_TIMEOUT):
+            bars = await provider.fetch_range(symbol, interval, last + 1, upto) or []
+        why = "the API has fewer"
+    except Exception as e:  # noqa: BLE001 — a gap that cannot be filled must not end the stream
+        bars, why = [], str(e) or type(e).__name__
+    found = [c for c in bars if last < c.time < upto]
+    # A month has no fixed length, so for 1M only an empty answer counts as short
+    want = 1 if interval == "1M" else (upto - last) // BAR_SECONDS[interval] - 1
+    if len(found) < want:
+        logger.warning(
+            "%s %s %s bars that open after %d and before %d are missing: %s",
+            provider.name,
+            symbol,
+            interval,
+            last,
+            upto,
+            why,
+        )
+    return found
 
 
 async def teardown() -> None:

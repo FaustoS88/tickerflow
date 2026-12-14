@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import asdict
 from unittest.mock import AsyncMock, patch
 
 import click
@@ -144,3 +145,66 @@ def test_serve_listens_on_this_machine_by_default(runner: CliRunner) -> None:
         result = runner.invoke(main, ["serve"])
     assert result.exit_code == 0, result.output
     assert run.call_args.kwargs["host"] == "127.0.0.1"
+
+
+# ---------------------------------------------------------------------------
+# tickerflow stream
+# ---------------------------------------------------------------------------
+
+def _stream_of(*items: object) -> tuple[object, dict[str, object]]:
+    """A stand-in for registry.stream that yields *items*, raising any exception among them."""
+    called: dict[str, object] = {}
+
+    async def fake(symbol: str, interval: str, *, providers: list[str] | None = None):  # type: ignore[no-untyped-def]
+        called.update(symbol=symbol, interval=interval, providers=providers)
+        for item in items:
+            if isinstance(item, BaseException):
+                raise item
+            yield item
+
+    return fake, called
+
+
+def test_stream_prints_a_table_row_per_closed_bar(runner: CliRunner) -> None:
+    fake, called = _stream_of(*_candles(2))
+    with patch("tickerflow.cli._registry_stream", fake):
+        result = runner.invoke(main, ["stream", "btcusdt", "1s", "--provider", "OKX"])
+    assert result.exit_code == 0, result.output
+    lines = result.output.splitlines()
+    assert lines[1].split() == ["time", "(UTC)", "open", "high", "low", "close", "volume"]
+    assert lines[2].startswith("2023-11-14 22:13:20  30000.0000  30500.0000")
+    assert lines[3].startswith("2023-11-15 22:13:20  30001.0000")
+    assert called == {"symbol": "BTCUSDT", "interval": "1s", "providers": ["okx"]}
+
+
+def test_stream_json_prints_one_object_per_line(runner: CliRunner) -> None:
+    fake, called = _stream_of(*_candles(2))
+    with patch("tickerflow.cli._registry_stream", fake):
+        result = runner.invoke(main, ["stream", "ETHUSDT", "--json"])
+    assert result.exit_code == 0, result.output
+    assert [json.loads(line) for line in result.output.splitlines()] == [
+        asdict(c) for c in _candles(2)
+    ]
+    assert called["interval"] == "1m"
+
+
+def test_stream_ctrl_c_exits_cleanly(runner: CliRunner) -> None:
+    fake, _ = _stream_of(_candles(1)[0], KeyboardInterrupt())
+    with patch("tickerflow.cli._registry_stream", fake):
+        result = runner.invoke(main, ["stream", "BTCUSDT", "1s"])
+    assert result.exit_code == 0, result.output
+    assert "30000.0000" in result.output
+
+
+def test_stream_reports_why_no_exchange_streams(runner: CliRunner) -> None:
+    fake, _ = _stream_of(NoDataError("BTCUSDT", "1s", {"binance": "HTTP 451", "okx": "HTTP 403"}))
+    with patch("tickerflow.cli._registry_stream", fake):
+        result = runner.invoke(main, ["stream", "BTCUSDT", "1s"])
+    assert result.exit_code == 1
+    assert "binance: HTTP 451; okx: HTTP 403" in result.output
+
+
+def test_stream_rejects_an_unknown_interval(runner: CliRunner) -> None:
+    result = runner.invoke(main, ["stream", "BTCUSDT", "7s"])
+    assert result.exit_code == 2
+    assert "'7s' is not one of" in result.output
