@@ -10,6 +10,8 @@ The project was called `ohlcv-hub` from 2026-02-22 (repository and import name),
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-14
+
 ### Added
 
 - `stream()` yields each crypto bar as soon as the exchange closes it, from Binance's kline websocket or, where Binance cannot be reached, OKX's candle channel. It keeps to one exchange, reconnects after a dropped connection and takes the bars it missed from that exchange's API. `5s`, `15s` and `30s` bars are built from `1s` bars.
