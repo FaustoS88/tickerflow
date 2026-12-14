@@ -1,17 +1,18 @@
-"""In-memory TTL cache for OHLCV fetch results.
+"""In-memory TTL cache for OHLCV fetch results, and the folder for downloaded files.
 
 Caches provider responses keyed by (symbol, interval, limit) with
 interval-aware expiry times — short intervals expire quickly, daily/weekly
 bars are cached for hours.
 
-The cache is module-level (process-scoped). Disable it entirely by setting
-the environment variable ``OHLCV_CACHE_ENABLED=false``.
+The cache is module-level (process-scoped). Disable it entirely, folder included,
+by setting the environment variable ``OHLCV_CACHE_ENABLED=false``.
 """
 
 from __future__ import annotations
 
 import os
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -47,6 +48,19 @@ _store: dict[tuple[str, str, int], tuple[float, Candles]] = {}
 def is_enabled() -> bool:
     """Return True unless OHLCV_CACHE_ENABLED is explicitly set to 'false'."""
     return os.getenv("OHLCV_CACHE_ENABLED", "true").lower() != "false"
+
+
+def folder() -> Path | None:
+    """Folder that keeps downloaded files between runs, or None with the cache disabled.
+
+    ``TICKERFLOW_CACHE_DIR`` sets it; by default it is ``tickerflow`` in ``XDG_CACHE_HOME``
+    or in ``~/.cache``.
+    """
+    if not is_enabled():
+        return None
+    if path := os.getenv("TICKERFLOW_CACHE_DIR"):
+        return Path(path)
+    return Path(os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache") / "tickerflow"
 
 
 def ttl_for(interval: str) -> int:

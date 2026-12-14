@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from pathlib import Path
+
 import pytest
 
 from tickerflow import cache
@@ -184,6 +186,33 @@ def test_cache_disabled_via_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_cache_enabled_explicitly(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OHLCV_CACHE_ENABLED", "true")
     assert cache.is_enabled() is True
+
+
+# ---------------------------------------------------------------------------
+# folder()
+# ---------------------------------------------------------------------------
+
+def test_the_folder_is_tickerflow_in_dot_cache_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("OHLCV_CACHE_ENABLED", "TICKERFLOW_CACHE_DIR", "XDG_CACHE_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    assert cache.folder() == Path.home() / ".cache" / "tickerflow"
+
+
+def test_the_folder_follows_xdg_cache_home(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TICKERFLOW_CACHE_DIR", raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", "/xdg")
+    assert cache.folder() == Path("/xdg/tickerflow")
+
+
+def test_tickerflow_cache_dir_sets_the_folder(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", "/xdg")
+    monkeypatch.setenv("TICKERFLOW_CACHE_DIR", "/elsewhere")
+    assert cache.folder() == Path("/elsewhere")
+
+
+def test_there_is_no_folder_with_the_cache_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OHLCV_CACHE_ENABLED", "false")
+    assert cache.folder() is None
 
 
 # ---------------------------------------------------------------------------

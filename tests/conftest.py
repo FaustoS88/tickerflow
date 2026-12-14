@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
@@ -16,6 +17,12 @@ def _server() -> Iterator[Upstream]:
     server.start()
     yield server
     server.stop()
+
+
+@pytest.fixture(autouse=True)
+def _cache_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Downloaded files go to a folder of the test's own, never to the user's cache."""
+    monkeypatch.setenv("TICKERFLOW_CACHE_DIR", str(tmp_path / "cache"))
 
 
 @pytest.fixture()
